@@ -56,7 +56,12 @@ void main() {
       expect(find.byType(RawImage), findsOneWidget);
 
       await tester.pumpWidget(app(unavailable));
-      for (var frame = 0; frame < 30; frame++) {
+      // an empty cover waits a moment over the last one first.
+      for (var frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(RawImage), findsOneWidget);
+      for (var frame = 0; frame < 40; frame++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(find.byType(RawImage), findsNothing);

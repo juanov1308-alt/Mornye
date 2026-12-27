@@ -42,9 +42,16 @@ class MornyePlayerArtwork extends ConsumerStatefulWidget {
 class _MornyePlayerArtworkState extends ConsumerState<MornyePlayerArtwork> {
   final _shown = ShownArtworkVideo();
 
+  /// the cover moves between the plain, square and video boxes as the
+  /// song's facts and its video arrive, right as it starts. Its key carries
+  /// it across, so it keeps its crossfade instead of starting over from the
+  /// placeholder (a flash of the empty box).
+  final _coverKey = GlobalKey();
+
   @override
   Widget build(BuildContext context) {
     final cover = PlayerArtwork(
+      key: _coverKey,
       artUri: widget.mediaItem.artUri?.toString(),
       trackAnimation:
           widget.mediaItem.extras?['trackArtworkAnimation'] as String?,

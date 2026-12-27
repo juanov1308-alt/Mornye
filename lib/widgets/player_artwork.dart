@@ -165,15 +165,20 @@ class PlayerArtwork extends StatelessWidget {
 
   /// One cover of a crossfade. [onShown] runs once it shows something final:
   /// its first frame, an error or the placeholder of a cover without image.
-  Widget _layer(BuildContext context, String? uri, VoidCallback onShown) {
+  Widget _layer(
+    BuildContext context,
+    String? uri,
+    _OnShown onShown, {
+    bool shown = false,
+  }) {
     final placeholder = _placeholder();
     final image = coverImageProvider(uri, cacheWidth: cacheWidth);
     if (image == null) {
-      if (!CoverStore.fetches(uri)) onShown();
+      if (!CoverStore.fetches(uri)) onShown(empty: true);
       return pendingCover(
         uri,
         placeholder: placeholder,
-        builder: (context) => _layer(context, uri, onShown),
+        builder: (context) => _layer(context, uri, onShown, shown: shown),
       );
     }
     return Image(
@@ -181,17 +186,24 @@ class PlayerArtwork extends StatelessWidget {
       fit: BoxFit.cover,
       gaplessPlayback: true,
       frameBuilder: (_, child, frame, synchronous) {
-        if (frame == null && !synchronous) return placeholder;
+        // A cover already on screen keeps its picture when its image
+        // is asked for again (another size, the file read again): Flutter
+        // reports no frame yet but still paints the last one, so showing
+        // the placeholder there flashed the empty box mid-song.
+        if (frame == null && !synchronous && !shown) return placeholder;
         onShown();
         return child;
       },
       errorBuilder: (_, _, _) {
-        onShown();
+        onShown(empty: true);
         return placeholder;
       },
     );
   }
 }
+
+/// [empty]: what shows is the placeholder, not a cover.
+typedef _OnShown = void Function({bool empty});
 
 class _ArtworkLayer {
   _ArtworkLayer(this.uri, this.opacity, {this.swaps = false});
@@ -203,6 +215,9 @@ class _ArtworkLayer {
   final bool swaps;
   final key = UniqueKey();
   bool shown = false;
+
+  /// An empty cover waiting a moment before it fades in.
+  Timer? wait;
 }
 
 /// Keeps the previous cover under the new one until the new one has a frame,
@@ -218,7 +233,8 @@ class _ArtworkCrossfade extends StatefulWidget {
   final String? artUri;
   final AppMotionSpec motion;
   final AppMotionSpec? scale;
-  final Widget Function(BuildContext, String?, VoidCallback onShown) builder;
+  final Widget Function(BuildContext, String?, _OnShown onShown, {bool shown})
+  builder;
 
   @override
   State<_ArtworkCrossfade> createState() => _ArtworkCrossfadeState();
@@ -230,6 +246,7 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
   /// when the next one arrives keeps fading from where it is, so a skip in
   /// the middle of a fade never jumps.
   late final _layers = [_ArtworkLayer(widget.artUri, _opacity(1))];
+
   _ArtworkLayer get _current => _layers.last;
 
   /// The opaque base, one cover still fading in and the newest one.
@@ -271,7 +288,9 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     // A cover that never showed is dropped, so rapid skips fade from the
     // last cover on screen rather than from a placeholder.
     if (!_current.shown && _layers.length > 1) {
-      _layers.removeLast().opacity.dispose();
+      final dropped = _layers.removeLast();
+      dropped.wait?.cancel();
+      dropped.opacity.dispose();
     }
     if (_layers.length >= _maxLayers) {
       // Skips faster than a fade: settle the newest cover on screen into
@@ -308,7 +327,7 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     if (!CoverStore.fetches(uri) || coverFilePath(uri) != null) return;
     void show([Object? _]) {
       if (!mounted || !identical(layer, _current)) return;
-      _show(layer);
+      _show(layer, empty: true);
       SchedulerBinding.instance.ensureVisualUpdate();
     }
 
@@ -319,8 +338,22 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
     );
   }
 
-  void _show(_ArtworkLayer layer) {
+  /// how long an empty cover waits over the last one, so a song whose
+  /// cover is still being read fades straight to it instead of flashing the
+  /// placeholder first.
+  static const _emptyGrace = Duration(milliseconds: 600);
+
+  void _show(_ArtworkLayer layer, {bool empty = false}) {
     if (layer.shown) return;
+    if (empty && !layer.swaps && _layers.length > 1) {
+      layer.wait ??= Timer(_emptyGrace, () {
+        if (!mounted || !identical(layer, _current)) return;
+        _show(layer);
+        SchedulerBinding.instance.ensureVisualUpdate();
+      });
+      return;
+    }
+    layer.wait?.cancel();
     layer.shown = true;
     // Runs during build: start the fade once this frame is done.
     SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -341,13 +374,19 @@ class _ArtworkCrossfadeState extends State<_ArtworkCrossfade>
   @override
   void dispose() {
     for (final layer in _layers) {
+      layer.wait?.cancel();
       layer.opacity.dispose();
     }
     super.dispose();
   }
 
   Widget _build(BuildContext context, _ArtworkLayer layer) {
-    Widget child = widget.builder(context, layer.uri, () => _show(layer));
+    Widget child = widget.builder(
+      context,
+      layer.uri,
+      ({bool empty = false}) => _show(layer, empty: empty),
+      shown: layer.shown,
+    );
     if (widget.scale case final scale?) {
       child = ScaleTransition(
         scale: _part(
