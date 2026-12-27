@@ -7,16 +7,27 @@ output=$1
 ndk=$2
 media3=$3
 shift 3
+windows=0
+case "$(uname -s)" in
+    # Gradle passes Windows paths: backslashes break the globs below, and the
+    # NDK's make.exe cannot read /c/... paths, so use C:/... paths.
+    MINGW*|MSYS*|CYGWIN*) windows=1; output=$(cygpath -m "$output"); ndk=$(cygpath -m "$ndk") ;;
+esac
 script_dir=$(cd "$(dirname "$0")" && pwd)
 work="$output/work"
 java="$output/java/androidx/media3/decoder/ffmpeg"
 mkdir -p "$work" "$java"
 
+# Git Bash has sha256sum but not shasum.
+sha256() {
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@"; else sha256sum "$@"; fi
+}
+
 fetch() {
     local url=$1 dest=$2 expected=$3
-    if [[ ! -f "$dest" ]] || [[ "$(shasum -a 256 "$dest" | cut -d' ' -f1)" != "$expected" ]]; then
+    if [[ ! -f "$dest" ]] || [[ "$(sha256 "$dest" | cut -d' ' -f1)" != "$expected" ]]; then
         curl -fLsS --retry 3 "$url" -o "$dest.part"
-        [[ "$(shasum -a 256 "$dest.part" | cut -d' ' -f1)" == "$expected" ]] || {
+        [[ "$(sha256 "$dest.part" | cut -d' ' -f1)" == "$expected" ]] || {
             echo "Checksum mismatch for $url" >&2
             exit 1
         }
@@ -24,12 +35,15 @@ fetch() {
     fi
 }
 
+# GNU tar on Windows reads "C:/..." as a remote host without --force-local.
+tar_cmd=(tar)
+(( windows )) && tar_cmd+=(--force-local)
 revision=4374b419f9acaf0aa8be5328433cb62765718d85
 source_dir="$work/FFmpeg-$revision"
 fetch "https://codeload.github.com/ferrellsl/ffmpeg-ac4/tar.gz/$revision" "$work/ffmpeg.tar.gz" \
     18dcce166fecd8a1067246d7888ef522863140a7f67c3f5bd5ee476820cb4129
 mkdir -p "$source_dir"
-tar -xzf "$work/ffmpeg.tar.gz" --strip-components=1 -C "$source_dir"
+"${tar_cmd[@]}" -xzf "$work/ffmpeg.tar.gz" --strip-components=1 -C "$source_dir"
 # The source archive records these shell tools as ordinary data files.
 chmod +x "$source_dir/configure" "$source_dir"/ffbuild/*.sh
 
@@ -49,6 +63,17 @@ fetch "$base/jni/ffmpeg_jni.cc" "$work/ffmpeg_jni.cc" \
 
 tools=("$ndk"/toolchains/llvm/prebuilt/*/bin)
 bin=${tools[0]}
+if (( windows )); then
+    # Git Bash has no make; the NDK ships one.
+    export PATH="$(cygpath -u "$ndk")/prebuilt/windows-x86_64/bin:$PATH"
+    # FFmpeg's configure mangles a Windows TMPDIR (C:\Users\...).
+    export TMPDIR="$work/tmp"
+    mkdir -p "$TMPDIR"
+    # configure finds its source with pwd; give it C:/... so the Makefile it
+    # writes is readable by the NDK's make.exe.
+    pwd() { builtin pwd -W; }
+    export -f pwd
+fi
 for abi in "$@"; do
     case "$abi" in
         arm64-v8a) arch=aarch64; target=aarch64-linux-android ;;

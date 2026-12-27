@@ -9,12 +9,25 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// On Windows, "bash" resolves to System32\bash.exe (the WSL launcher) before
+// PATH, which fails without a WSL distro. Use Git Bash there; MORNYE_BASH
+// overrides the shell everywhere.
+val bashExe: String = System.getenv("MORNYE_BASH")
+    ?: if (System.getProperty("os.name").startsWith("Windows")) {
+        listOfNotNull(
+            System.getenv("ProgramFiles")?.let { "$it/Git/bin/bash.exe" },
+            "C:/Program Files/Git/bin/bash.exe",
+        ).firstOrNull { File(it).exists() } ?: "bash"
+    } else {
+        "bash"
+    }
+
 // Direct Flutter builds also need the revision displayed in About, plus the
 // mobile compile-time flag so Dart AOT tree-shakes desktop-only code.
 val rawDartDefines = providers.exec {
     workingDir(rootProject.projectDir.parentFile)
     commandLine(
-        "bash",
+        bashExe,
         "scripts/flutter_git_commit.sh",
         project.findProperty("dart-defines")?.toString().orEmpty(),
     )
@@ -232,7 +245,7 @@ android {
 
 val buildRustBackend = tasks.register<Exec>("buildRustBackend") {
     workingDir(rootProject.projectDir.parentFile)
-    commandLine("bash", "scripts/build_rust_backend.sh", "android")
+    commandLine(bashExe, "scripts/build_rust_backend.sh", "android")
     environment("MORNYE_RUST_ANDROID_ABIS", rustAndroidAbis.joinToString(","))
     environment(
         "ANDROID_NDK_HOME",
@@ -252,7 +265,7 @@ val buildDolbyDecoder = tasks.register<Exec>("buildDolbyDecoder") {
     val script = rootProject.file("../scripts/build_android_dolby.sh")
     val media3 = rootProject.extra["media3Version"].toString()
     val ndk = android.sdkDirectory.resolve("ndk/${android.ndkVersion}")
-    commandLine(listOf("bash", script.absolutePath, dolbyDecoderDir.get().asFile.absolutePath,
+    commandLine(listOf(bashExe, script.absolutePath, dolbyDecoderDir.get().asFile.absolutePath,
         ndk.absolutePath, media3) + rustAndroidAbis)
     inputs.files(script, rootProject.file("../scripts/media3_ac4.patch"))
     inputs.property("media3", media3)
